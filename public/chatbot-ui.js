@@ -2,99 +2,14 @@
   const wrapper = document.getElementById('bot-widget-wrapper');
   if (!wrapper) return;
 
-  // Sẽ load từ server
-  let apiBase = 'https://api.cerebras.ai/v1';
-  let apiKeys = [];
-  let model = 'gpt-oss-120b';
-  let cooldownMs = 30000;
-  let configLoaded = false;
-
-  // Model switching: đã test - chỉ giữ model hoạt động
-  let currentModelType = 'oss'; // Mặc định OSS 120B (Cerebras)
-  let kimiApiKey = ''; // Sẽ load từ server (OpenRouter key)
+  let currentModelType = 'oss';
   const modelConfigs = {
-    oss: {
-      name: 'OSS 120B (Cerebras)',
-      apiBase: 'https://api.cerebras.ai/v1',
-      model: 'gpt-oss-120b',
-      getKeys: () => apiKeys,
-    },
-    kimi: {
-      name: 'Kimi K2.6 (Paid)',
-      apiBase: 'https://openrouter.ai/api/v1',
-      model: 'moonshotai/kimi-k2.6',
-      getKeys: () => kimiApiKey ? [kimiApiKey] : [],
-    },
-    gptoss: {
-      name: 'GPT-OSS 120B (Free)',
-      apiBase: 'https://openrouter.ai/api/v1',
-      model: 'openai/gpt-oss-120b:free',
-      getKeys: () => kimiApiKey ? [kimiApiKey] : [],
-    },
-    gemma31b: {
-      name: 'Gemma 4 31B (Free)',
-      apiBase: 'https://openrouter.ai/api/v1',
-      model: 'google/gemma-4-31b-it:free',
-      getKeys: () => kimiApiKey ? [kimiApiKey] : [],
-    },
-    nemotron: {
-      name: 'Nemotron 3 Super (Free)',
-      apiBase: 'https://openrouter.ai/api/v1',
-      model: 'nvidia/nemotron-3-super-120b-a12b:free',
-      getKeys: () => kimiApiKey ? [kimiApiKey] : [],
-    },
+    oss: { name: "OSS 120B (Cerebras)" },
+    kimi: { name: "Kimi K2.6 (Paid)" },
+    gptoss: { name: "GPT-OSS 120B (Free)" },
+    gemma31b: { name: "Gemma 4 31B (Free)" },
+    nemotron: { name: "Nemotron 3 Super (Free)" },
   };
-
-  // Fetch keys từ server .env (bảo mật, không lộ key)
-  async function loadConfig() {
-    try {
-      const res = await fetch('/api/chatbot/config');
-      const json = await res.json();
-      if (json.success && json.data) {
-        apiKeys = json.data.keys || [];
-        model = json.data.model || 'gpt-oss-120b';
-        apiBase = json.data.apiBase || 'https://api.cerebras.ai/v1';
-        cooldownMs = json.data.cooldown || 30000;
-
-        // Load Kimi key
-        if (json.data.kimiKey) {
-          kimiApiKey = json.data.kimiKey;
-        }
-      }
-    } catch (e) {
-      console.error('Không load được config từ server:', e);
-    }
-    configLoaded = true;
-  }
-
-  // Đảm bảo config loaded trước khi gọi API
-  async function ensureConfig() {
-    if (!configLoaded) await loadConfig();
-  }
-
-  // Quản lý key: index hiện tại + map thời gian cooldown
-  let currentKeyIndex = 0;
-  const keyCooldowns = {}; // { index: timestamp until cooldown }
-
-  function getNextAvailableKey() {
-    const now = Date.now();
-    const startIdx = currentKeyIndex;
-    for (let i = 0; i < apiKeys.length; i++) {
-      const idx = (startIdx + i) % apiKeys.length;
-      if (!keyCooldowns[idx] || keyCooldowns[idx] <= now) {
-        currentKeyIndex = (idx + 1) % apiKeys.length;
-        return { key: apiKeys[idx], index: idx };
-      }
-    }
-    // Tất cả key đều bị rate limit
-    const minTime = Math.min(...Object.values(keyCooldowns));
-    const waitSec = Math.ceil((minTime - now) / 1000);
-    throw new Error(`Tất cả API key đều bị rate limit. Thử lại sau ${waitSec}s.`);
-  }
-
-  function markKeyRateLimited(index) {
-    keyCooldowns[index] = Date.now() + cooldownMs;
-  }
 
   const fab = document.getElementById('bot-widget-fab');
   const input = document.getElementById('bot-input-field');
@@ -167,8 +82,6 @@
   const maxHistoryMessages = 12;
   let suppressNextFabClick = false;
   let bounceAnimId = null;
-  let botAuthToken = null;
-  let botCurrentUser = null;
   let messageCount = 0;
   const maxMessages = 20;
 
@@ -207,24 +120,13 @@
   }
 
   function getSystemPrompt() {
-    const authStatus = botCurrentUser
-      ? `Người dùng đã đăng nhập: ${botCurrentUser.username} (role: ${botCurrentUser.role}).`
-      : 'Người dùng CHƯA đăng nhập. Vẫn CÓ THỂ xem/tìm kiếm/tra cứu/thống kê task và danh mục bình thường. Chỉ KHÔNG thể tạo/sửa/xóa.';
-
-    const authInstruction = botCurrentUser && botCurrentUser.role === 'viewer'
-      ? 'User có role VIEWER - chỉ được XEM, KHÔNG được tạo/sửa/xóa. Từ chối lịch sự nếu user yêu cầu thao tác ghi.'
-      : botCurrentUser
-      ? 'User có quyền đầy đủ để tạo/sửa/xóa task và danh mục.'
-      : 'User chưa đăng nhập. Khi user yêu cầu tạo/sửa/xóa: từ chối và hướng dẫn gõ /login. Khi user hỏi/tìm kiếm/xem/thống kê: VẪN XỬ LÝ BÌNH THƯỜNG, gọi query_db hoặc list_tasks hoặc get_task_stats. Nếu không rõ user muốn tạo hay tìm, MẶC ĐỊNH là TÌM KIẾM.';
-
     return [
       'Bạn là trợ lý AI cho ứng dụng NoteTasks - app quản lý công việc dạng board Kanban (Cần làm / Đang làm / Hoàn thành), task hiển thị như sticky note có nội dung rich-text.',
       'NGƯỜI DÙNG LÀ LẬP TRÌNH VIÊN: dùng NoteTasks để quản lý task lập trình hàng ngày (bug fix, tính năng, refactor, review code, deploy, học công nghệ mới...). Hãy nói chuyện đúng kiểu đồng nghiệp dev: ngắn, thẳng, dùng thuật ngữ kỹ thuật bình thường, KHÔNG giải thích kiến thức cơ bản trừ khi được hỏi.',
       'Khi gợi ý tên/mô tả task, ưu tiên framing kỹ thuật: tên task ngắn gọn dạng imperative ("Fix bug X", "Refactor module Y", "Viết test cho Z"); description có thể chứa repo/branch, lệnh cần chạy, link PR/issue, code snippet (dùng <pre><code>...</code></pre> trong description vì nó là Quill rich-text).',
       'Khi user mô tả task bằng ngôn ngữ dev (ví dụ: "fix N+1 query ở /users endpoint", "bump nodejs lên 22", "merge PR #45"), TỰ HIỂU và tạo task ngay, không hỏi lại nghĩa.',
       'Mức ưu tiên (priority) suy luận từ ngữ cảnh dev: hotfix/prod down/security → high; feature mới/refactor → medium; chore/cleanup/doc → low.',
-      authStatus,
-      authInstruction,
+      'Người dùng được tạo, sửa, xoá và tra cứu dữ liệu NoteTasks trên trình duyệt đang dùng. Thao tác trực tiếp theo yêu cầu.',
       'Luôn trả lời bằng tiếng Việt.',
       'TUYỆT ĐỐI không dùng từ chỉ giới tính: không "cô", "anh", "chú", "chị", "bác", "em"... Chỉ dùng "bạn" để xưng hô.',
       'DÙNG ĐỊNH DẠNG trong câu trả lời: **in đậm** cho từ khóa, *in nghiêng* cho nhấn mạnh, !!red:chữ màu!! để tô màu (dùng red, green, blue, orange, #hex).',
@@ -298,7 +200,7 @@
   function formatInlineMarkdown(value) {
     // Xử lý nút chi tiết task trước khi escape: [detail:taskId:label]
     const detailBtns = [];
-    value = value.replace(/\[detail:([a-f0-9]+):(.+?)\]/gi, (_, id, label) => {
+    value = value.replace(/\[detail:([a-f0-9-]+):(.+?)\]/gi, (_, id, label) => {
       detailBtns.push({ id, label });
       return `\u0000DTL${detailBtns.length - 1}\u0000`;
     });
@@ -559,17 +461,10 @@
       chip.className = 'bot-quick-chip';
       chip.textContent = s.label;
       chip.addEventListener('click', () => {
-        // Xóa chips sau khi click
+        if (isSending || !input) return;
         chips.remove();
-        // Gửi tin nhắn pretend user click
-        appendMessage('user', s.label);
-        pushHistory('user', s.label);
-        const botMsg = createStreamingBotMessage();
-        showThinkingInBubble(botMsg.bubble);
-        setSendingState(true);
-        callCerebras(s.action, botMsg.bubble)
-          .catch(err => setBotMessageContent(botMsg.bubble, `[!] ${err.message}`))
-          .finally(() => setSendingState(false));
+        input.value = s.action;
+        sendMessage();
       });
       chips.appendChild(chip);
     });
@@ -691,28 +586,28 @@
 
   // Parse ngày tương đối từ text thành YYYY-MM-DD
   function parseRelativeDate(text) {
-    if (!text) return new Date().toISOString().split('T')[0];
+    if (!text) return localDateInput(new Date());
     const t = text.toLowerCase().trim();
     const today = new Date();
     today.setHours(0,0,0,0);
 
-    if (t === 'hôm nay' || t === 'today' || t === 'hom nay') return today.toISOString().split('T')[0];
+    if (t === 'hôm nay' || t === 'today' || t === 'hom nay') return localDateInput(today);
 
     const d = new Date(today);
-    if (t.includes('hôm qua') || t.includes('yesterday') || t === 'hom qua') { d.setDate(d.getDate() - 1); return d.toISOString().split('T')[0]; }
-    if (t.includes('hôm kia') || t.includes('day before')) { d.setDate(d.getDate() - 2); return d.toISOString().split('T')[0]; }
-    if (t.includes('ngày mai') || t.includes('tomorrow')) { d.setDate(d.getDate() + 1); return d.toISOString().split('T')[0]; }
-    if (t.includes('ngày kia')) { d.setDate(d.getDate() + 2); return d.toISOString().split('T')[0]; }
+    if (t.includes('hôm qua') || t.includes('yesterday') || t === 'hom qua') { d.setDate(d.getDate() - 1); return localDateInput(d); }
+    if (t.includes('hôm kia') || t.includes('day before')) { d.setDate(d.getDate() - 2); return localDateInput(d); }
+    if (t.includes('ngày mai') || t.includes('tomorrow')) { d.setDate(d.getDate() + 1); return localDateInput(d); }
+    if (t.includes('ngày kia')) { d.setDate(d.getDate() + 2); return localDateInput(d); }
 
     // Tuần
     const weekMatch = t.match(/(\d+)\s*tuần\s*trước/);
-    if (weekMatch) { d.setDate(d.getDate() - parseInt(weekMatch[1]) * 7); return d.toISOString().split('T')[0]; }
-    if (t.includes('tuần trước') || t.includes('last week')) { d.setDate(d.getDate() - 7); return d.toISOString().split('T')[0]; }
-    if (t.includes('tuần sau') || t.includes('next week')) { d.setDate(d.getDate() + 7); return d.toISOString().split('T')[0]; }
+    if (weekMatch) { d.setDate(d.getDate() - parseInt(weekMatch[1]) * 7); return localDateInput(d); }
+    if (t.includes('tuần trước') || t.includes('last week')) { d.setDate(d.getDate() - 7); return localDateInput(d); }
+    if (t.includes('tuần sau') || t.includes('next week')) { d.setDate(d.getDate() + 7); return localDateInput(d); }
 
     // Số ngày trước
     const daysAgo = t.match(/(\d+)\s*ngày\s*trước/);
-    if (daysAgo) { d.setDate(d.getDate() - parseInt(daysAgo[1])); return d.toISOString().split('T')[0]; }
+    if (daysAgo) { d.setDate(d.getDate() - parseInt(daysAgo[1])); return localDateInput(d); }
 
     // Nếu là định dạng ngày tháng
     if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
@@ -722,20 +617,20 @@
     }
 
     // Mặc định: hôm nay
-    return today.toISOString().split('T')[0];
+    return localDateInput(today);
   }
 
   // Parse khoảng ngày tương đối: "tuần qua", "tháng này", "7 ngày qua"
   function parseRelativeDateRange(text) {
     if (!text) {
       const today = new Date(); today.setHours(0,0,0,0);
-      const to = today.toISOString().split('T')[0];
+      const to = localDateInput(today);
       today.setDate(today.getDate() - 7);
-      return { dateFrom: today.toISOString().split('T')[0], dateTo: to };
+      return { dateFrom: localDateInput(today), dateTo: to };
     }
     const t = text.toLowerCase().trim();
     const today = new Date(); today.setHours(0,0,0,0);
-    const fmt = (d) => d.toISOString().split('T')[0];
+    const fmt = (d) => localDateInput(d);
 
     // Tuần này (thứ 2 -> hôm nay)
     if (t.includes('tuần này') || t.includes('this week')) {
@@ -884,15 +779,6 @@
         return { success: true, task, message: `[OK] Đã tạo task **"${task.name}"** thành công! [detail:${task._id}:🔍 Xem chi tiết]` };
       }
 
-      if (actionType === 'create_task' || actionType === 'create_task_with_category' || actionType === 'create_many_tasks' || actionType === 'create_category' || actionType === 'update_category' || actionType === 'delete_category' || actionType === 'update_task_progress' || actionType === 'update_tasks_status' || actionType === 'delete_tasks' || actionType === 'restore_deleted_task') {
-        if (!botCurrentUser) {
-          return { success: false, message: 'Bạn cần **đăng nhập** để thực hiện thao tác này. Gõ `/login` để đăng nhập nhé!' };
-        }
-        if (botCurrentUser.role === 'viewer') {
-          return { success: false, message: 'Tài khoản của bạn chỉ có quyền **xem**. Hãy liên hệ admin để được cấp quyền ghi.' };
-        }
-      }
-
       if (actionType === 'create_category') {
         const cat = await createCategory({
           name: params.name,
@@ -966,15 +852,7 @@
         const selection = await selectTasksForBulkAction(params);
         if (selection.error) return { success: false, message: selection.error };
 
-        deletedTaskSnapshots = selection.tasks.map(task => ({
-          name: task.name,
-          description: task.description || '',
-          categoryName: task.category?.name || '',
-          categoryId: task.category?._id || task.category || '',
-          date: task.date,
-          priority: task.priority || 'medium',
-          completed: !!task.completed,
-        }));
+        deletedTaskSnapshots = selection.tasks.map(task => task._id);
 
         for (const task of selection.tasks) {
           await deleteTask(task._id);
@@ -994,40 +872,9 @@
 
       if (actionType === 'restore_deleted_tasks') {
         if (!deletedTaskSnapshots.length) {
-          return {
-            success: false,
-            message: 'Mình chưa có snapshot task vừa xoá để phục hồi. Chỉ khôi phục được các task bị xoá bằng chatbot trong phiên hiện tại.',
-          };
+          return { success: false, message: 'Chưa có task vừa xoá để khôi phục.' };
         }
-
-        const restoredTasks = [];
-        for (const snapshot of deletedTaskSnapshots) {
-          const categoryId = snapshot.categoryId || await resolveCategoryId(snapshot.categoryName, {
-            date: snapshot.date || new Date().toISOString(),
-          });
-
-          if (!categoryId) {
-            return {
-              success: false,
-              message: `Mình chưa khôi phục được task **"${snapshot.name}"** vì thiếu danh mục.`,
-            };
-          }
-
-          const restored = await createTask({
-            name: snapshot.name,
-            description: snapshot.description || '',
-            category: categoryId,
-            date: snapshot.date || new Date().toISOString(),
-            priority: snapshot.priority || 'medium',
-          });
-
-          if (snapshot.completed && typeof updateTask === 'function') {
-            await updateTask(restored._id, { completed: true });
-            restored.completed = true;
-          }
-
-          restoredTasks.push(restored);
-        }
+        const restoredTasks = await noteStorage.restoreTasks(deletedTaskSnapshots);
 
         const restoredNames = restoredTasks.map(task => `- ${task.name}`).join('\n');
         deletedTaskSnapshots = [];
@@ -1039,10 +886,7 @@
       }
 
       if (actionType === 'restore_deleted_task') {
-        // Lấy danh sách task đã xoá từ API
-        const res = await fetch('/api/tasks/deleted', { headers: { 'Content-Type': 'application/json' } });
-        const json = await res.json();
-        const deletedTasks = json.success ? (json.data || []) : [];
+        const deletedTasks = noteStorage.read().tasks.filter(task => task.deletedAt);
         if (!deletedTasks.length) return { success: false, message: 'Không có task nào đã xoá để phục hồi.' };
 
         let task = null;
@@ -1058,12 +902,7 @@
           return { success: false, message: `Không tìm thấy task "${params.taskName || params.taskId}" trong danh sách đã xoá:\n${list}` };
         }
 
-        const restoreRes = await fetch(`/api/tasks/${task._id}/restore`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-        });
-        const restoreJson = await restoreRes.json();
-        if (!restoreJson.success) return { success: false, message: restoreJson.message };
+        await noteStorage.restoreTasks([task._id]);
 
         return { success: true, message: `[OK] Đã phục hồi task **"${task.name}"**! [detail:${task._id}:🔍 Xem]` };
       }
@@ -1097,16 +936,7 @@
           dateFrom = parseRelativeDate(params.date);
         }
 
-        // Dùng API advanced search để lọc theo khoảng ngày
-        const searchParams = new URLSearchParams();
-        if (dateFrom) searchParams.set('dateFrom', dateFrom);
-        if (dateTo) searchParams.set('dateTo', dateTo);
-        if (categoryId) searchParams.set('category', categoryId);
-        if (params.completed !== undefined) searchParams.set('completed', String(params.completed));
-
-        const res = await fetch(`/api/tasks/search/advanced?${searchParams.toString()}`);
-        const json = await res.json();
-        const taskList = json.success ? (json.data || []) : [];
+        const taskList = fetchTasks({ dateFrom, dateTo, category: categoryId, completed: params.completed });
         const total = taskList.length;
         const completed = taskList.filter(t => t.completed).length;
         const pending = total - completed;
@@ -1184,14 +1014,7 @@
         const filter = params.filter || {};
         const sort = params.sort || { date: -1 };
         const limit = params.limit || 50;
-        const res = await fetch(`/api/${collection}/query`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filter, sort, limit, includeDeleted: params.includeDeleted || false }),
-        });
-        const json = await res.json();
-        if (!json.success) return { success: false, message: json.message };
-        const data = json.data || [];
+        const data = queryLocalNotes(collection, { filter, sort, limit, includeDeleted: params.includeDeleted });
         if (!data.length) return { success: true, message: `Không tìm thấy kết quả nào phù hợp trong ${collection}. Thử mở rộng tìm kiếm hoặc kiểm tra lại ngày tháng nhé!` };
 
         if (collection === 'tasks') {
@@ -1790,12 +1613,12 @@
       type: 'function',
       function: {
         name: 'query_db',
-        description: 'Truy vấn database động với MongoDB filter. Dùng khi cần lọc phức tạp không có tool riêng.',
+        description: 'Tìm task hoặc danh mục trên trình duyệt. Hỗ trợ điều kiện bằng nhau, khoảng ngày và tìm theo tên.',
         parameters: {
           type: 'object',
           properties: {
             collection: { type: 'string', enum: ['tasks', 'categories'], description: 'tasks hoặc categories' },
-            filter: { type: 'object', description: 'Filter MongoDB, VD: {"completed":true,"priority":"high"}' },
+            filter: { type: 'object', description: 'Điều kiện tìm kiếm, VD: {"completed":true,"priority":"high"}' },
             sort: { type: 'object', description: 'Sort, VD: {"date":-1}' },
             limit: { type: 'number', description: 'Số kết quả, mặc định 50' },
             includeDeleted: { type: 'boolean', description: 'true để bao gồm task đã xoá mềm. Dùng khi tìm task đã xoá để phục hồi.' },
@@ -1824,84 +1647,27 @@
     return chatbotThemes[currentThemeKey]?.instruction || chatbotThemes.blue.instruction;
   }
 
-  async function callCerebras(prompt, targetBubble) {
-    await ensureConfig();
-
-    // Lấy config model hiện tại
-    const config = modelConfigs[currentModelType];
-    const keys = config.getKeys();
-
-    // Fallback: nếu OpenRouter không có key → dùng OSS Cerebras
-    if (!keys.length && config.apiBase.includes('openrouter')) {
-      currentModelType = 'oss';
-      const fbConfig = modelConfigs.oss;
-      setBotMessageContent(targetBubble, `⚠️ Không có key OpenRouter, chuyển sang **${fbConfig.name}**...`);
-      return await callCerebras(prompt, targetBubble);
-    }
-
-    if (!keys.length) {
-      throw new Error(`Chưa có API key cho ${config.name}. Kiểm tra file .env.`);
-    }
-
-    let lastError = null;
-    // Thử tối đa số key có sẵn
-    for (let attempt = 0; attempt < keys.length; attempt++) {
-      const key = keys[attempt % keys.length];
-
-      const body = {
-        model: config.model,
-        stream: true,
-        tools: tools,
-        tool_choice: 'auto',
-        messages: [
-          { role: 'system', content: getSystemPrompt() },
-          ...chatHistory,
-        ],
-      };
-
-      // OpenRouter models cần max_tokens
-      if (config.apiBase.includes('openrouter')) {
-        body.max_tokens = 1000;
+  async function callChatModel(targetBubble) {
+    try {
+      const response = await fetch('/api/chatbot/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: currentModelType,
+          tools,
+          messages: [{ role: 'system', content: getSystemPrompt() }, ...chatHistory],
+        }),
+        signal: abortController?.signal,
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.message || 'Không kết nối được mô hình AI. Vui lòng thử lại.');
       }
-
-      try {
-        const streamRes = await fetch(`${config.apiBase}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${key}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'http://localhost:3002',
-            'X-Title': 'NoteTasks Chatbot',
-          },
-          body: JSON.stringify(body),
-          signal: abortController?.signal,
-        });
-
-        if (streamRes.status === 429) {
-          lastError = new Error(`${config.name} bị rate limit. Gõ **/model** để đổi model khác.`);
-          await new Promise(resolve => setTimeout(resolve, 1000));
-          continue;
-        }
-
-        if (!streamRes.ok) {
-          const errText = await streamRes.text();
-          throw new Error(`Lỗi ${config.name} (${streamRes.status}): ${errText.slice(0, 200)}`);
-        }
-
-        return await readStreamWithTools(streamRes, targetBubble);
-      } catch (err) {
-        if (err.name === 'AbortError') {
-          throw new Error('Đã dừng.');
-        }
-        if (err.message.includes('rate limit')) {
-          lastError = err;
-          continue;
-        }
-        throw err;
-      }
+      await readStreamWithTools(response, targetBubble);
+    } catch (err) {
+      if (err.name === 'AbortError') throw new Error('Đã dừng.');
+      throw err;
     }
-
-    throw lastError || new Error(`${config.name} không khả dụng. Gõ **/model** để đổi model khác.`);
   }
 
   async function sendMessage() {
@@ -1933,7 +1699,7 @@
 
       const handledPending = await continuePendingAction(text, botMessage.bubble);
       if (!handledPending) {
-        await callCerebras(text, botMessage.bubble);
+        await callChatModel(botMessage.bubble);
       }
     } catch (error) {
       const msg = error.message === 'Đã dừng.' ? '⏹ Đã dừng.' : `[!] ${error.message}`;
@@ -1955,12 +1721,11 @@
         '| Lệnh | Mô tả | Ví dụ |',
         '| --- | --- | --- |',
         '| /add | Mở form thêm task | /add |',
+        '| /stats | Thống kê task hôm nay | /stats |',
         '| /edit | Sửa tên task theo mã | /edit #abc123 Tên mới |',
         '| /del | Xoá task theo mã | /del #abc123 |',
         '| /progress | Cập nhật tiến độ | /progress #abc123 80 |',
         '| /model | Xem/đổi model AI | /model gemma31b |',
-        '| /login | Đăng nhập | /login |',
-        '| /logout | Đăng xuất | /logout |',
       ].join('\n');
       setBotMessageContent(targetBubble, helpTable);
       return true;
@@ -2005,8 +1770,14 @@
       return true;
     }
 
+    if (t === '/stats' || t.toLowerCase() === 'thống kê task hôm nay') {
+      const result = await executeBotAction('get_task_stats', { date: 'hôm nay' });
+      setBotMessageContent(targetBubble, result.message);
+      return true;
+    }
+
     // /add - mở modal thêm task
-    if (t === '/add' || t === '/them') {
+    if (t === '/add' || t === '/them' || t.toLowerCase() === 'tạo task') {
       if (typeof window.openAddTaskModal === 'function') {
         window.openAddTaskModal();
         setBotMessageContent(targetBubble, 'Đã mở form thêm task bên trên! 📝');
@@ -2016,22 +1787,12 @@
       return true;
     }
 
-    // /logout
-    if (t === '/logout' || t === '/dangxuat') {
-      const ok = await botConfirm('Đăng xuất', 'Bạn có chắc muốn đăng xuất không?', 'Đăng xuất', 'Huỷ');
-      if (!ok) { setBotMessageContent(targetBubble, 'Đã huỷ.'); return true; }
-      if (typeof window.clearAuth === 'function') window.clearAuth();
-      if (typeof window.loadAll === 'function') await window.loadAll();
-      setBotMessageContent(targetBubble, 'Đã đăng xuất. Hẹn gặp lại! 👋');
-      return true;
-    }
-
     // "cho task ID tiến độ lên X%" hoặc "/progress ID X"
-    const progMatch = t.match(/(?:\/progress|tiến\s*độ\s*(?:lên)?|progress)\s+(?:cho\s+task\s+)?(#?)([a-f0-9]{6,24})\s+(?:lên\s+)?(\d{1,3})\s*%?/i);
+    const progMatch = t.match(/(?:\/progress|tiến\s*độ\s*(?:lên)?|progress)\s+(?:cho\s+task\s+)?(#?)([a-f0-9-]{6,36})\s+(?:lên\s+)?(\d{1,3})\s*%?/i);
     if (progMatch) {
       const shortId = progMatch[2];
       const pct = Math.min(100, Math.max(0, parseInt(progMatch[3])));
-      const task = (window._tasks || []).find(tk => tk._id && tk._id.endsWith(shortId));
+      const task = fetchTasks().find(tk => tk._id && tk._id.endsWith(shortId));
       if (!task) { setBotMessageContent(targetBubble, `Không tìm thấy task #${shortId}.`); return true; }
       try {
         await updateTask(task._id, { progress: pct });
@@ -2042,10 +1803,10 @@
     }
 
     // /del #abc123 hoặc /del abc123 hoặc "xóa task abc123" hoặc "xoá task abc123"
-    const delMatch = t.match(/(?:\/del|x[oó]a\s+task)\s+(#?)([a-f0-9]{6,24})$/i);
+    const delMatch = t.match(/(?:\/del|x[oó]a\s+task)\s+(#?)([a-f0-9-]{6,36})$/i);
     if (delMatch) {
       const shortId = delMatch[2];
-      const task = (window._tasks || []).find(tk => tk._id && tk._id.endsWith(shortId));
+      const task = fetchTasks().find(tk => tk._id && tk._id.endsWith(shortId));
       if (!task) {
         setBotMessageContent(targetBubble, `Không tìm thấy task với mã #${shortId}.`);
         return true;
@@ -2065,11 +1826,11 @@
     }
 
     // /edit #ID Tên mới   (chỉ sửa tên task; mô tả rich-text dùng modal Edit trên UI)
-    const editMatch = t.match(/(?:\/edit|sửa\s+task)\s+(#?)([a-f0-9]{6,24})\s+(?:th[àa]nh\s+)?(.+)$/i);
+    const editMatch = t.match(/(?:\/edit|sửa\s+task)\s+(#?)([a-f0-9-]{6,36})\s+(?:th[àa]nh\s+)?(.+)$/i);
     if (editMatch) {
       const shortId = editMatch[2];
       const rest = editMatch[3];
-      const task = (window._tasks || []).find(tk => tk._id && tk._id.endsWith(shortId));
+      const task = fetchTasks().find(tk => tk._id && tk._id.endsWith(shortId));
       if (!task) {
         setBotMessageContent(targetBubble, `Không tìm thấy task với mã #${shortId}.`);
         return true;
@@ -2637,7 +2398,6 @@
     { cmd: '/del', desc: 'Xoá task theo mã', usage: '/del #abc123' },
     { cmd: '/edit', desc: 'Sửa tên task', usage: '/edit #abc123 Tên mới' },
     { cmd: '/progress', desc: 'Cập nhật tiến độ', usage: '/progress #abc123 80' },
-    { cmd: '/logout', desc: 'Đăng xuất', usage: '/logout' },
   ];
 
   const cmdSuggest = document.createElement('div');
@@ -2752,7 +2512,6 @@
   });
 
   // Pre-load config từ server .env
-  loadConfig();
 
   // Load saved model từ localStorage
   const savedModel = localStorage.getItem('chatbot-model');
@@ -2994,41 +2753,4 @@
     scheduleNext();
   }
 
-  // ===== Auth Integration =====
-  window.updateChatbotAuth = function(user, token) {
-    botCurrentUser = user;
-    botAuthToken = token;
-  };
-
-  // Handle /login command
-  async function handleLoginCommand() {
-    if (botCurrentUser) {
-      return `Bạn đã đăng nhập rồi (${botCurrentUser.username}). Gõ /logout để đăng xuất.`;
-    }
-
-    if (typeof window.showLoginModal === 'function') {
-      window.showLoginModal();
-      return 'Đang mở form đăng nhập...';
-    }
-
-    return 'Không thể mở form đăng nhập. Vui lòng thử lại.';
-  }
-
-  // Intercept messages for /login command
-  const originalSendMessage = sendMessage;
-  sendMessage = async function() {
-    const text = input?.value?.trim();
-    if (!text) return;
-
-    if (text === '/login') {
-      input.value = '';
-      appendMessage('user', '/login');
-      const botMsg = createStreamingBotMessage();
-      const response = await handleLoginCommand();
-      setBotMessageContent(botMsg.bubble, response);
-      return;
-    }
-
-    originalSendMessage();
-  };
 })();

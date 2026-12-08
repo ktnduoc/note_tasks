@@ -9,6 +9,13 @@ function formatDate(d) {
   return date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
+function localDateInput(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return [year, month, day].join('-');
+}
+
 function formatDateInput(d) {
   if (!d) return '';
   const date = new Date(d);
@@ -64,9 +71,9 @@ function progressFromStatus(status, currentProgress) {
 
 function stripHtmlPlain(html) {
   if (!html) return '';
-  const div = document.createElement('div');
-  div.innerHTML = html;
-  return div.textContent || div.innerText || '';
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return template.content.textContent;
 }
 
 function isHtmlContent(str) {
@@ -252,7 +259,7 @@ function copyTaskId(id) {
 
 // ===== Task Detail Modal =====
 function viewTaskDetail(id) {
-  const task = tasks.find(task => task._id === id);
+  const task = fetchTasks().find(task => task._id === id);
   if (!task) return;
 
   const modal = document.getElementById('taskModal');
@@ -375,7 +382,7 @@ function quillIsEmpty(q) {
 }
 
 function openEditModal(id) {
-  const task = tasks.find(t => t._id === id);
+  const task = fetchTasks().find(t => t._id === id);
   if (!task) return;
 
   editingTaskId = id;
@@ -403,7 +410,7 @@ function closeEditModal() {
 }
 
 function openAddTaskModal(opts = {}) {
-  document.getElementById('addTaskDate').value = new Date().toISOString().split('T')[0];
+  document.getElementById('addTaskDate').value = localDateInput();
   document.getElementById('addTaskName').value = '';
   const q = ensureAddQuill();
   if (q) q.setText('');
@@ -422,6 +429,8 @@ function openAddTaskModal(opts = {}) {
   catSelect.innerHTML = (categories || []).map(c => `<option value="${c._id}">${escapeHtml(c.name)}</option>`).join('');
   document.getElementById('addTaskModal').classList.add('active');
 }
+window.openAddTaskModal = openAddTaskModal;
+
 function closeAddModal() {
   document.getElementById('addTaskModal').classList.remove('active');
 }
@@ -696,27 +705,80 @@ function applyFilters() {
   loadAll();
 }
 
+function fetchCategories() {
+  return noteStorage.read().categories;
+}
+
+function fetchTasks(filters = {}, state = noteStorage.read()) {
+  const categoriesById = new Map(state.categories.map(item => [item._id, item]));
+  const search = (filters.search || '').trim().toLowerCase();
+  return state.tasks.filter(task =>
+    (filters.includeDeleted || !task.deletedAt) &&
+    (!filters.date || task.date === filters.date) &&
+    (!filters.dateFrom || task.date >= filters.dateFrom) &&
+    (!filters.dateTo || task.date <= filters.dateTo) &&
+    (!filters.category || task.category === filters.category) &&
+    (filters.completed == null || filters.completed === '' ||
+      task.completed === (String(filters.completed) === 'true')) &&
+    (!search || task.name.toLowerCase().includes(search) ||
+      stripHtmlPlain(task.description).toLowerCase().includes(search))
+  ).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
+    .map(task => ({ ...task, category: categoriesById.get(task.category) }));
+}
+
+function queryLocalNotes(collection, { filter, sort, limit, includeDeleted }) {
+  const state = noteStorage.read();
+  const records = collection === 'tasks' ? state.tasks : state.categories;
+  const matches = (record, conditions) => Object.entries(conditions).every(([field, expected]) => {
+    if (field === '$or' || field === '$and') {
+      if (!Array.isArray(expected)) return false;
+      return field === '$or'
+        ? expected.some(condition => matches(record, condition))
+        : expected.every(condition => matches(record, condition));
+    }
+    const actual = Object.hasOwn(record, field) ? record[field] : null;
+    if (expected === null || typeof expected !== 'object') return actual === expected;
+    return Object.entries(expected).every(([operator, argument]) => {
+      switch (operator) {
+        case '$gte': return actual >= argument;
+        case '$lte': return actual <= argument;
+        case '$gt': return actual > argument;
+        case '$lt': return actual < argument;
+        case '$ne': return actual !== argument;
+        case '$in': return Array.isArray(argument) && argument.includes(actual);
+        case '$options': return true;
+        case '$regex': return String(actual ?? '').toLowerCase().includes(String(argument).toLowerCase());
+        default: return false;
+      }
+    });
+  });
+
+  const results = records.filter(record => (includeDeleted || !record.deletedAt) && matches(record, filter));
+  for (const [field, direction] of Object.entries(sort).reverse()) {
+    results.sort((a, b) => String(a[field] ?? '').localeCompare(String(b[field] ?? ''), 'vi', { numeric: true }) * (direction === -1 ? -1 : 1));
+  }
+  const categoriesById = new Map(state.categories.map(category => [category._id, category]));
+  return results.slice(0, Math.min(200, Math.max(1, Number(limit) || 50))).map(record =>
+    collection === 'tasks' ? { ...record, category: categoriesById.get(record.category) } : record
+  );
+}
+
+const { createCategory, updateCategory, deleteCategory, createTask, updateTask, deleteTask } = noteStorage;
+
 function loadAll() {
   try {
     const state = noteStorage.read();
     categories = state.categories;
+    window._categories = categories;
     renderCategories();
 
-    const date = document.getElementById('filterDate').value;
-    const category = document.getElementById('filterCategory').value;
-    const completed = document.getElementById('filterStatus').value;
-    const search = document.getElementById('filterSearch').value.trim().toLowerCase();
-    const categoriesById = new Map(categories.map(item => [item._id, item]));
-
-    tasks = state.tasks.filter(task =>
-      (!date || task.date === date) &&
-      (!category || task.category === category) &&
-      (!completed || task.completed === (completed === 'true')) &&
-      (!search || task.name.toLowerCase().includes(search) ||
-        stripHtmlPlain(task.description).toLowerCase().includes(search))
-    ).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
-      .map(task => ({ ...task, category: categoriesById.get(task.category) }));
-
+    window._tasks = fetchTasks({}, state);
+    tasks = fetchTasks({
+      date: document.getElementById('filterDate').value,
+      category: document.getElementById('filterCategory').value,
+      completed: document.getElementById('filterStatus').value,
+      search: document.getElementById('filterSearch').value,
+    }, state);
     renderTasks();
   } catch (err) {
     showToast(err.message, 'error');
