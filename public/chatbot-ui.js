@@ -2,16 +2,7 @@
   const wrapper = document.getElementById('bot-widget-wrapper');
   if (!wrapper) return;
 
-  let currentModelType = 'oss';
-  const modelConfigs = {
-    oss: { name: "OSS 120B (Cerebras)" },
-    groq: { name: "GPT-OSS 120B (Groq Free)" },
-    routerfree: { name: "OpenRouter Free" },
-    kimi: { name: "Kimi K2.6 (Paid)" },
-    gptoss: { name: "GPT-OSS 120B (Free)" },
-    gemma31b: { name: "Gemma 4 31B (Free)" },
-    nemotron: { name: "Nemotron 3 Super (Free)" },
-  };
+  const modelName = 'GPT-OSS 120B (Groq)';
 
   const fab = document.getElementById('bot-widget-fab');
   const input = document.getElementById('bot-input-field');
@@ -152,7 +143,6 @@
       'Khi người dùng muốn phục hồi/khôi phục task vừa xoá: GỌI restore_deleted_tasks. Khi muốn phục hồi task đã xoá từ trước (không phải phiên hiện tại): GỌI restore_deleted_task với tên hoặc ID task. Nếu không rõ tên, GỌI query_db với includeDeleted=true để xem danh sách task đã xoá trước.',
       'Khi hỏi thống kê/tổng số/bao nhiêu task/đã xong/chưa xong/theo ưu tiên/theo danh mục: GỌI get_task_stats. Tool này trả về CẢ thống kê VÀ danh sách chi tiết từng task.',
       'Nếu thiếu thông tin, hỏi lại. Nếu không tìm thấy danh mục, gợi ý danh sách có sẵn.',
-      'Lệnh /model: đổi model AI. Gõ "/model" để xem danh sách, "/model <tên>" để chuyển (VD: /model kimi, /model gemma31b). Lệnh này KHÔNG phải tool — xử lý trực tiếp bởi frontend.',
       'API tạo task có các trường: name (tên, bắt buộc), description (mô tả chi tiết, optional, hỗ trợ HTML rich-text), categoryName, date, priority, progress, dueDate. Trường "reason" ĐÃ BỊ BỎ — không gửi, không hỏi lại.',
       'Mô tả chi tiết (description) là HTML do thư viện Quill sinh ra. Khi tạo/sửa task qua chatbot, có thể truyền HTML thẻ <strong>, <em>, <u>, <s>, <h1>-<h3>, <ul>/<ol>/<li>, <blockquote>, <pre><code>, <a>, <p>, <br>, <span style="color:..."> để giữ định dạng. Nếu user chỉ nói plain text thì truyền string thường cũng được.',
       'Mô tả không bắt buộc. Nếu user không nói thì để trống, KHÔNG hỏi thêm.',
@@ -408,11 +398,10 @@
       if (oldBadge) oldBadge.remove();
 
       // Thêm badge mới
-      const config = modelConfigs[currentModelType];
       const badge = document.createElement('div');
       badge.className = 'bot-model-badge';
       badge.style.cssText = 'margin-top:4px;padding:2px 8px;background:rgba(0,0,0,0.05);border-radius:4px;font-size:9px;opacity:0.5;width:fit-content;';
-      badge.textContent = config.name;
+      badge.textContent = modelName;
       container.appendChild(badge);
     }
 
@@ -1263,7 +1252,7 @@
           const delta = choice?.delta;
           finishReason = choice?.finish_reason || finishReason;
 
-          // Stream reasoning text (Kimi thinking) - hiển thị suy nghĩ realtime
+          // Stream reasoning text - hiển thị suy nghĩ realtime
           const reasoningText = delta?.reasoning || '';
           if (reasoningText && !aggregated) {
             reasoningAggregated += reasoningText;
@@ -1357,11 +1346,10 @@
         const oldBadge = container.querySelector('.bot-model-badge');
         if (oldBadge) oldBadge.remove();
 
-        const config = modelConfigs[currentModelType];
         const badge = document.createElement('div');
         badge.className = 'bot-model-badge';
         badge.style.cssText = 'margin-top:4px;padding:2px 8px;background:rgba(0,0,0,0.05);border-radius:4px;font-size:9px;opacity:0.5;width:fit-content;';
-        badge.textContent = config.name;
+        badge.textContent = modelName;
         container.appendChild(badge);
       }
       pushHistory('assistant', aggregated);
@@ -1369,7 +1357,7 @@
     return aggregated;
   }
 
-  // ===== Tool definitions cho Cerebras =====
+  // ===== Công cụ của chatbot =====
   const tools = [
     {
       type: 'function',
@@ -1655,7 +1643,6 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: currentModelType,
           tools,
           messages: [{ role: 'system', content: getSystemPrompt() }, ...chatHistory],
         }),
@@ -1727,48 +1714,14 @@
         '| /edit | Sửa tên task theo mã | /edit #abc123 Tên mới |',
         '| /del | Xoá task theo mã | /del #abc123 |',
         '| /progress | Cập nhật tiến độ | /progress #abc123 80 |',
-        '| /model | Xem/đổi model AI | /model gemma31b |',
+        '| /model | Xem model đang dùng | /model |',
       ].join('\n');
       setBotMessageContent(targetBubble, helpTable);
       return true;
     }
 
-    // /model - chuyển đổi model
     if (t === '/model' || t.startsWith('/model ')) {
-      const parts = t.split(/\s+/);
-      if (parts.length === 1) {
-        // Hiển thị model hiện tại + danh sách dạng link bấm được
-        const current = modelConfigs[currentModelType];
-        let html = `<p>Model hiện tại: <strong>${escapeHtml(current.name)}</strong></p><ul>`;
-
-        Object.entries(modelConfigs).forEach(([key, cfg]) => {
-          const isActive = key === currentModelType;
-          if (isActive) {
-            html += `<li><strong>${escapeHtml(cfg.name)}</strong> ✓</li>`;
-          } else {
-            html += `<li style="color:#999;cursor:not-allowed;opacity:0.6;">${escapeHtml(cfg.name)} <span style="font-size:11px;">(dùng /model ${key})</span></li>`;
-          }
-        });
-        html += '</ul>';
-        html += '<p style="font-size:11px;color:#888;margin-top:4px;">Để đổi model, gõ <code>/model &lt;tên&gt;</code></p>';
-
-        targetBubble.innerHTML = html;
-        // Không gắn sự kiện click nữa - chỉ chuyển qua lệnh /model <key>
-        scrollBottom();
-        return true;
-      }
-
-      const targetModel = parts[1].toLowerCase();
-      if (!modelConfigs[targetModel]) {
-        const available = Object.keys(modelConfigs).join(', ');
-        setBotMessageContent(targetBubble, `Model "${targetModel}" không tồn tại. Có: ${available}`);
-        return true;
-      }
-
-      currentModelType = targetModel;
-      localStorage.setItem('chatbot-model', currentModelType);
-      const newConfig = modelConfigs[currentModelType];
-      setBotMessageContent(targetBubble, `✅ Đã chuyển sang **${newConfig.name}**!`);
+      setBotMessageContent(targetBubble, 'Model đang dùng: **' + modelName + '**.');
       return true;
     }
 
@@ -2395,7 +2348,7 @@
   // ===== Gợi ý lệnh khi gõ / =====
   const commands = [
     { cmd: '/help', desc: 'Trợ giúp nhanh', usage: '/help' },
-    { cmd: '/model', desc: 'Chuyển đổi model AI', usage: '/model' },
+    { cmd: '/model', desc: 'Xem model đang dùng', usage: '/model' },
     { cmd: '/add', desc: 'Thêm task mới', usage: '/add' },
     { cmd: '/del', desc: 'Xoá task theo mã', usage: '/del #abc123' },
     { cmd: '/edit', desc: 'Sửa tên task', usage: '/edit #abc123 Tên mới' },
@@ -2512,14 +2465,6 @@
     document.getElementById('bot-feedback-modal').style.display = 'none';
     input?.focus();
   });
-
-  // Pre-load config từ server .env
-
-  // Load saved model từ localStorage
-  const savedModel = localStorage.getItem('chatbot-model');
-  if (savedModel && modelConfigs[savedModel]) {
-    currentModelType = savedModel;
-  }
 
   // Tin nhắn gợi ý ngắn, xoay vòng
   const bubbleMessages = [
