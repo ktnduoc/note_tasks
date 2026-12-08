@@ -5,6 +5,8 @@
   let currentModelType = 'oss';
   const modelConfigs = {
     oss: { name: "OSS 120B (Cerebras)" },
+    groq: { name: "GPT-OSS 120B (Groq Free)" },
+    routerfree: { name: "OpenRouter Free" },
     kimi: { name: "Kimi K2.6 (Paid)" },
     gptoss: { name: "GPT-OSS 120B (Free)" },
     gemma31b: { name: "Gemma 4 31B (Free)" },

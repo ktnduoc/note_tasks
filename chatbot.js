@@ -3,6 +3,7 @@ const { pipeline } = require('node:stream/promises');
 
 const cerebras = 'https://api.cerebras.ai/v1';
 const openRouter = 'https://openrouter.ai/api/v1';
+const groq = 'https://api.groq.com/openai/v1';
 const openRouterModels = {
   kimi: 'moonshotai/kimi-k2.6',
   gptoss: 'openai/gpt-oss-120b:free',
@@ -13,6 +14,13 @@ const requests = new Map();
 const minute = 60_000;
 
 function getProvider(name) {
+  if (name === 'groq') {
+    return { base: groq, model: 'openai/gpt-oss-120b', keys: [process.env.GROQ_API_KEY].filter(Boolean) };
+  }
+  if (name === 'routerfree') {
+    return { base: openRouter, model: 'openrouter/free', keys: [process.env.OPENROUTER_API_KEY].filter(Boolean) };
+  }
+
   const openRouterKey = process.env.KIMI_API_KEY;
   if (name !== 'oss' && openRouterKey) {
     return { base: openRouter, model: openRouterModels[name], keys: [openRouterKey] };
@@ -47,7 +55,7 @@ module.exports = async function chatbot(req, res) {
 
   const { model, messages, tools } = req.body || {};
   const roles = new Set(['system', 'user', 'assistant']);
-  if ((model !== 'oss' && !Object.hasOwn(openRouterModels, model)) ||
+  if ((!['oss', 'groq', 'routerfree'].includes(model) && !Object.hasOwn(openRouterModels, model)) ||
       !Array.isArray(messages) || messages.length < 2 || messages.length > 13 ||
       !messages.every(message => roles.has(message?.role) && typeof message.content === 'string') ||
       !Array.isArray(tools) || tools.length > 20 || !tools.every(tool => tool?.type === 'function')) {
@@ -56,7 +64,10 @@ module.exports = async function chatbot(req, res) {
 
   const provider = getProvider(model);
   if (!provider.keys.length) {
-    return res.status(503).json({ message: 'Chưa có cấu hình kết nối mô hình AI. Các lệnh như /help và /add vẫn dùng được.' });
+    const variable = { groq: 'GROQ_API_KEY', routerfree: 'OPENROUTER_API_KEY' }[model];
+    return res.status(503).json({ message: variable
+      ? 'Chưa khai báo ' + variable + ' trên máy chủ.'
+      : 'Chưa có cấu hình kết nối mô hình AI. Các lệnh như /help và /add vẫn dùng được.' });
   }
   if (isRateLimited(req)) {
     return res.status(429).json({ message: 'Chatbot đang nhận quá nhiều yêu cầu. Thử lại sau một phút.' });
@@ -75,10 +86,10 @@ module.exports = async function chatbot(req, res) {
         body: JSON.stringify({
           model: provider.model,
           messages: messages.map(({ role, content }) => ({ role, content })),
-          tools,
-          tool_choice: 'auto',
+          ...(tools.length && { tools, tool_choice: 'auto' }),
           stream: true,
           ...(provider.base === openRouter ? { max_tokens: 1000 } : { max_completion_tokens: 1000 }),
+          ...(provider.base === groq && { reasoning_effort: 'low' }),
         }),
         signal,
       });
@@ -93,7 +104,7 @@ module.exports = async function chatbot(req, res) {
       }
 
       await upstream.body?.cancel();
-      status = upstream.status === 429 ? 429 : 502;
+      status = [402, 429].includes(upstream.status) ? upstream.status : 502;
       if (![401, 403, 429].includes(upstream.status)) break;
     }
   } catch (error) {
@@ -101,8 +112,10 @@ module.exports = async function chatbot(req, res) {
   }
 
   if (!res.headersSent && !res.destroyed) {
-    res.status(status).json({ message: status === 429
-      ? 'Mô hình AI đang giới hạn yêu cầu. Thử lại sau hoặc gõ /model để chuyển mô hình.'
-      : 'Mô hình AI chưa phản hồi. Bạn có thể thử lại hoặc gõ /model để chuyển mô hình.' });
+    const messages = {
+      402: 'Nhà cung cấp AI yêu cầu thanh toán. Gõ /model để chọn mô hình khác.',
+      429: 'Mô hình AI đang giới hạn yêu cầu. Thử lại sau hoặc gõ /model để chuyển mô hình.',
+    };
+    res.status(status).json({ message: messages[status] || 'Mô hình AI chưa phản hồi. Bạn có thể thử lại hoặc gõ /model để chuyển mô hình.' });
   }
 };
